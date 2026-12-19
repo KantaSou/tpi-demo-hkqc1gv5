@@ -17,6 +17,8 @@
 html,body{background:var(--bg)}
 body{color:var(--fg);font-family:var(--f-body);font-size:15px;line-height:1.5}
 .wrap{max-width:980px;margin:0 auto;padding-block:20px 48px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:18px}
+/* one column that may shrink to the phone width: without it the widest child sets the page width */
+.wrap{grid-template-columns:minmax(0,1fr)}.wrap>*{min-width:0}#live-ctl,#demo-ctl{grid-template-columns:minmax(0,1fr)}#live-ctl>*,#demo-ctl>*{min-width:0}
 header{display:flex;gap:16px;align-items:flex-end;justify-content:space-between;flex-wrap:wrap}
 h1{font-family:var(--f-disp);font-weight:500;font-size:clamp(24px,4vw,34px);margin:0;line-height:1.1;text-wrap:balance}
 h1 span{color:var(--brass)}
@@ -202,9 +204,15 @@ function skel(w){
   w=w.replace(/(ه[ً-ْٰ]*)[ۥۦ]/g,'$1');   // pronoun silah ـهُۥ / ـهِۦ
   w=w.replace(/ۥ/g,'و').replace(/[ۦۧ]/g,'ي');      // small waw / ya = long vowel letter
   w=w.replace(/و(?=ٰ)/g,'');                                   // صلوٰة → صلاة
+  w=w.replace(/[يو](?=[ًٌٍَُِّْ]*[\u0654\u0655])/g,'');   // يٕ / وٕ = hamza seat (شاطئ, امرئ, اللؤلؤ)
+  w=w.replace(/\u06E8/g,'ن');   // small noon : نُـۨجِي = ننجي
+  w=w.replace(/ص(?=[\u064B-\u0652]*\u06DC(?!ي))/g,'س');   // صۜ read as sīn : يبسط, بسطة
+  w=w.replace(/ي(?=[\u06DF\u0652])/g,'');                         // silent ya ۟ (أفإين → أفإن, نبإي → نبأ)
   w=w.replace(/[ؐ-ًؚ-ٰٟۖ-ۭ࣓-ࣿـ]/g,'');
-  w=w.replace(/[ءأإآؤئٱا]/g,'').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/ک/g,'ك').replace(/ی/g,'ي');
-  return w.replace(/[^ء-ي]/g,'');
+  w=w.replace(/[ءأإآؤئٱا]/g,'').replace(/ى/g,'').replace(/ة/g,'ه').replace(/ک/g,'ك').replace(/ی/g,'ي');
+  w=w.replace(/[^ء-ي]/g,'');
+  w=w.replace(/^([وفب]?)لل(?=يل|تي|ي$|ذن)/,'$1ل');                     // الليل, اللاتي, اللائي, اللذان : Uthmani writes one lam
+  return w.replace(/يي$/,'ي').replace(/وو/g,'و');   // يحيي / يُحۡيِۦ, ليسوءوا, داوود
 }
 /* Tokens for one Uthmani word: vocative يَٰ splits off, muqatta'at become letter names */
 function wordToks(w,muq){
@@ -212,8 +220,11 @@ function wordToks(w,muq){
     const base=w.replace(/[^ء-ي]/g,'');
     return [...base].map(ch=>LETTER[ch]||skel(ch)).filter(Boolean);
   }
+  w=w.replace(/[۞۩\u2009]/g,'');
   const m=w.match(/^([وف]?[َ]?)يَ?ـ?ٰٓ?(.+)$/);
   if(m&&skel(m[2]).length){return [skel(m[1]+'ي'),skel(m[2])].filter(Boolean);}
+  const h=w.match(/^هَ?ـ?ٰٓ?(أ.+)$/);                            // هَٰٓأَنتُمۡ = ها أنتم
+  if(h&&skel(h[1]).length){return ['ه',skel(h[1])];}
   const s=skel(w);return s?[s]:[];
 }
 
@@ -279,12 +290,12 @@ function detStep(d,w){
 }
 
 /* Engine state */
-const fresh=()=>({flash:null,state:"idle",det:newDet(),sh:null,locked:null,s:0,a:0,p:0,ign:0,eskip:0,color:"white",status:"waiting",miss:-1,pending:false,
+const fresh=()=>({flash:null,state:"idle",det:newDet(),sh:null,locked:null,s:0,a:0,p:0,ign:0,eskip:0,color:"white",status:"waiting",miss:-1,pending:false,part:null,
   msg:"Micro prêt — en attente du takbīr ou des premiers mots.",msgCls:""});
 
 function lock(S,c,d,jump){
   const pos=cw(c,d.heard.length-1);
-  S.locked=c.id;S.state="active";S.s=c.s;S.color="white";S.status="ok";S.miss=-1;S.pending=false;S.sh=null;S.ign=0;S.eskip=0;
+  S.locked=c.id;S.state="active";S.part=null;S.s=c.s;S.color="white";S.status="ok";S.miss=-1;S.pending=false;S.sh=null;S.ign=0;S.eskip=0;
   const name=`${surahName(c.s)} (${c.s})`;
   if(pos.a===0){S.a=1;S.p=0;S.msg=`Verrouillé : ${name} · Basmala`;S.msgCls="ok";return;}
   S.a=pos.a;S.p=pos.t+1;
@@ -298,7 +309,7 @@ function lock(S,c,d,jump){
 const FLASH_MS=300;   // frame-only green pulse; next verse text is shown at once
 function validate(S,corr){
   const done=S.a,n=nextRef(S.s,S.a);
-  S.miss=-1;S.state="active";S.sh=null;S.msgCls="ok";S.ign=0;S.eskip=0;
+  S.miss=-1;S.state="active";S.sh=null;S.part=null;S.msgCls="ok";S.ign=0;S.eskip=0;
   const head=corr?`✓ Erreur corrigée — ${S.s}:${done} validé`:`✓ ${S.s}:${done} validé`;
   if(n){
     S.flash={a:done,until:Date.now()+FLASH_MS};
@@ -349,7 +360,24 @@ function jumpOk(S,c,heard){
   }
   return true;
 }
+/* «الله أكبر», «أعوذ بالله», «سمع الله لمن» also occur inside verses (2:67, 9:72, 29:45, 40:10).
+   While a verse is being followed, such a phrase is recited text when it is exactly what the verse expects next. */
+function inVerse(S,ws){
+  if(!ws||!["active","error"].includes(S.state)||S.pending)return false;
+  const exp=V[S.s][S.a].tok,at=S.state==="error"?[S.p,0]:[S.p];
+  return at.some(p=>ws.every((w,i)=>exp[p+i]&&eq(w,exp[p+i])));
+}
+function blockErr(S,w,exp){
+  S.miss=S.p;S.state="error";S.color="red";S.status="error";S.ign=0;S.eskip=0;S.part=null;
+  S.p=eq(w,exp[0])?1:0;   // the word that broke the verse may itself be the start of a new attempt
+  S.sh=newDet();detStep(S.sh,w);
+  S.msg=`⚠ ERREUR au mot « ${V[S.s][S.a].disp[V[S.s][S.a].td[S.miss]]} » — blocage sur ${S.s}:${S.a}`;S.msgCls="err";
+}
+/* Standard spelling sometimes splits one Uthmani word in two (مالي → ما لي, لوما → لو ما) or joins two (بعد ما → بعدما). */
+const isPrefix=(w,e)=>!!e&&e.length>w.length&&e.startsWith(w);
+const joins=(w,exp,p)=>!!exp[p+1]&&eq(w,exp[p]+exp[p+1]);
 function feed(S,tok){
+  if(tok.ws&&inVerse(S,tok.ws)){tok.asWords=true;tok.ws.forEach((w,i)=>feed(S,{k:"w",w,raw:tok.raws&&tok.raws[i]}));return;}
   if(tok.k==="takbir"||tok.k==="sami"){
     if(["active","error"].includes(S.state))return endRecitation(S,tok.k==="takbir"?"Takbīr":"Samiʿa Allāhu liman ḥamidah");
     if(tok.k==="takbir")Object.assign(S,fresh(),{state:"possible_start",msg:"Takbīr détecté — indice de début, pas un déclencheur seul."});
@@ -367,8 +395,14 @@ function feed(S,tok){
   if(S.state==="error"){
     // the shadow detector hears every word, so that it sees the real sequence and not a filtered one
     S.sh=S.sh||newDet();const r=detStep(S.sh,w);
-    if(S.p>0&&eq(w,exp[S.p])){S.p++;S.eskip=0;}
+    const pf=S.part;S.part=null;
+    if(pf&&eq(pf+w,exp[S.p])){S.p++;S.eskip=0;}
+    else if(pf&&eq(pf+w,exp[0])){S.p=1;S.eskip=0;}
+    else if(S.p>0&&eq(w,exp[S.p])){S.p++;S.eskip=0;}
+    else if(S.p>0&&joins(w,exp,S.p)){S.p+=2;S.eskip=0;}
     else if(eq(w,exp[0])){S.p=1;S.eskip=0;S.msg="Reprise du verset…";S.msgCls="";}
+    else if(joins(w,exp,0)){S.p=2;S.eskip=0;S.msg="Reprise du verset…";S.msgCls="";}
+    else if(!pf&&(isPrefix(w,exp[S.p])||isPrefix(w,exp[0]))){S.part=w;return;}
     else{
       // Tolerant profile: one unrecognised word may be ignored, a second one cancels the attempt.
       // Without this limit, scattered words of another passage could add up to a validation.
@@ -377,38 +411,44 @@ function feed(S,tok){
       if(r.r==="lock"&&S.sh.heard.length>=3&&jumpOk(S,r.c,S.sh.heard))return lock(S,r.c,S.sh,true);
       return;
     }
-    if(S.p===exp.length)validate(S,true);
+    if(S.p>=exp.length)validate(S,true);
     return;
   }
-  if(eq(w,exp[S.p])){S.p++;S.ign=0;S.color="white";S.status="ok";if(S.p===exp.length)validate(S,false);return;}
+  const pf=S.part;S.part=null;
+  const good=n=>{S.p+=n;S.ign=0;S.color="white";S.status="ok";if(S.p>=exp.length)validate(S,false);};
+  if(pf&&eq(pf+w,exp[S.p]))return good(1);
+  // strict profile: a held word that does not complete the expected one is an error
+  if(pf&&!PROFILES[prof].ignore){blockErr(S,pf,exp);return feed(S,tok);}
+  if(exp[S.p+1]&&w===exp[S.p]+exp[S.p+1])return good(2);
+  if(eq(w,exp[S.p]))return good(1);
+  if(joins(w,exp,S.p))return good(2);
   if(w==="مين")return;
   if(exp[S.p+1]&&eq(w,exp[S.p+1])){
     S.miss=S.p;S.state="error";S.color="red";S.status="error";S.p=0;S.eskip=0;S.sh=null;
     S.msg=`⚠ OMISSION : « ${V[S.s][S.a].disp[V[S.s][S.a].td[S.miss]]} » manquant — blocage, récitez à nouveau ${S.s}:${S.a}`;S.msgCls="err";return;
   }
+  if(!pf&&isPrefix(w,exp[S.p])){S.part=w;return;}
   // Tolerant profile: the worshipper may start the verse again from its first word, without an error.
   if(PROFILES[prof].ignore&&S.p>0&&eq(w,exp[0])){S.p=1;S.ign=0;S.msg="Reprise du verset…";S.msgCls="";return;}
   // Tolerant profile: up to MAX_IGNORE unrecognised words in a row are ignored (recognition noise); one more is an error.
   if(PROFILES[prof].ignore&&!exp.some(e=>eq(w,e))&&S.p>0&&S.ign<MAX_IGNORE){S.ign++;S.msg=`Mot non reconnu ignoré (profil tolérant)`;S.msgCls="";
     S.sh=S.sh||newDet();detStep(S.sh,w);return;}
-  S.miss=S.p;S.state="error";S.color="red";S.status="error";S.ign=0;S.eskip=0;
-  S.p=eq(w,exp[0])?1:0;   // the word that broke the verse may itself be the start of a new attempt
-  S.sh=newDet();detStep(S.sh,w);
-  S.msg=`⚠ ERREUR au mot « ${V[S.s][S.a].disp[V[S.s][S.a].td[S.miss]]} » — blocage sur ${S.s}:${S.a}`;S.msgCls="err";
+  blockErr(S,w,exp);
 }
 
 /* Heard text → tokens. Recognises takbīr, istiʿādha, tasmīʿ; keeps raw words for display */
 const PH={takbir:["لله","كبر"],isti:["عوذ","بلله","من","لشيطن","لرجيم"],sami:["سمع","لله","لمن","حمده"]};
-const ALIAS={"يس":["ي","سين"],"ياسين":["ي","سين"],"طه":["ط","ه"],"طاها":["ط","ه"]};
+const ALIAS_RAW=["ص","ق","ن","يس","ياسين","طه","طاها","حم","طسم","طس","كهيعص","عسق","المص","المر","الر"];
+const ALIAS={"ص":["صد"],"ق":["قف"],"ن":["نون"],"حم":["ح","ميم"],"طسم":["ط","سين","ميم"],"طس":["ط","سين"],"كهيعص":["كف","ه","ي","عين","صد"],"عسق":["عين","سين","قف"],"لمص":["لف","لم","ميم","صد"],"لمر":["لف","لم","ميم","ر"],"لر":["لف","لم","ر"],"يس":["ي","سين"],"ياسين":["ي","سين"],"طه":["ط","ه"],"طاها":["ط","ه"]};
 function tokenize(text){
   const rw=text.replace(/[^؀-ۿ࣓-ࣿ\s]/g,' ').split(/\s+/).filter(Boolean);
   const raw=[],sk=[];rw.forEach(r=>wordToks(r,false).forEach(t=>{raw.push(r);sk.push(t);}));
   const out=[];
   for(let i=0;i<sk.length;i++){
-    if(sk[i]==="لله"&&sk[i+1]==="كبر"){out.push({k:"takbir"});i++;continue;}
-    if(sk[i]==="عوذ"&&sk[i+1]==="بلله"){let j=i+2;while(j<i+5&&j<sk.length&&PH.isti.includes(sk[j]))j++;out.push({k:"isti"});i=j-1;continue;}
-    if(sk[i]==="سمع"&&sk[i+1]==="لله"&&sk[i+2]==="لمن"){out.push({k:"sami"});i+=sk[i+3]==="حمده"?3:2;continue;}
-    if(ALIAS[sk[i]]){ALIAS[sk[i]].forEach(w=>out.push({k:"w",w,raw:raw[i]}));continue;}
+    if(sk[i]==="لله"&&sk[i+1]==="كبر"){out.push({k:"takbir",ws:sk.slice(i,i+2),raws:raw.slice(i,i+2)});i++;continue;}
+    if(sk[i]==="عوذ"&&sk[i+1]==="بلله"){let j=i+2;while(j<i+5&&j<sk.length&&PH.isti.includes(sk[j]))j++;out.push({k:"isti",ws:sk.slice(i,j),raws:raw.slice(i,j)});i=j-1;continue;}
+    if(sk[i]==="سمع"&&sk[i+1]==="لله"&&sk[i+2]==="لمن"){{const n=sk[i+3]==="حمده"?4:3;out.push({k:"sami",ws:sk.slice(i,i+n),raws:raw.slice(i,i+n)});i+=n-1;}continue;}
+    if(ALIAS[sk[i]]&&ALIAS_RAW.includes(raw[i].replace(/[^ء-ي]/g,''))){ALIAS[sk[i]].forEach(w=>out.push({k:"w",w,raw:raw[i]}));continue;}
     if(sk[i])out.push({k:"w",w:sk[i],raw:raw[i]});
   }
   return out;
@@ -463,7 +503,7 @@ function render(){
   $("msg").textContent=S.msg;$("msg").className="msg "+S.msgCls;
   $("states").innerHTML=STATES.map(([k,l])=>`<span class="st${k===S.state?" on"+(k==="error"?" e":k==="ambiguous"?" a":""):""}">${l}</span>`).join("");
   const A=$("asr"),tail=log.slice(-80);
-  A.innerHTML=(tail.length||interim)?(log.length>80?'<span class="s">…</span>':'')+tail.map((x,j)=>x.k==="takbir"?`<span class="t">الله أكبر · takbīr</span>`:x.k==="isti"?`<span class="t">istiʿādha</span>`:x.k==="sami"?`<span class="t">tasmīʿ</span>`:x.k==="w"?`<span${j===tail.length-1&&!interim?' class="last"':""}>${esc(x.raw||x.w)}</span>`:"").join("")+(interim?`<span class="im">${esc(interim)}</span>`:""):`<span class="s" style="direction:ltr">rien entendu</span>`;
+  A.innerHTML=(tail.length||interim)?(log.length>80?'<span class="s">…</span>':'')+tail.map((x,j)=>x.asWords?`<span>${esc(x.raws.join(" "))}</span>`:x.k==="takbir"?`<span class="t">الله أكبر · takbīr</span>`:x.k==="isti"?`<span class="t">istiʿādha</span>`:x.k==="sami"?`<span class="t">tasmīʿ</span>`:x.k==="w"?`<span${j===tail.length-1&&!interim?' class="last"':""}>${esc(x.raw||x.w)}</span>`:"").join("")+(interim?`<span class="im">${esc(interim)}</span>`:""):`<span class="s" style="direction:ltr">rien entendu</span>`;
   A.scrollTop=A.scrollHeight;
   const det=S.state==="ambiguous";
   const list=det?S.det.cands:S.locked&&show?[{id:S.locked}]:[];
