@@ -43,6 +43,8 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .screen.red{box-shadow:inset 0 0 0 var(--fw) var(--err),inset 0 0 40px -10px var(--err)}
 .verse{direction:rtl;font-family:var(--f-ar);text-align:center;line-height:1.75;font-size:40px;width:100%;max-height:100%;color:#fff;transition:transform .45s ease}
 .verse .miss{color:var(--err)}
+/* small dash under the word being recited (red under the faulty word) */
+.verse .cur{position:relative}.verse .cur::after{content:"";position:absolute;left:50%;transform:translateX(-50%);bottom:-.22em;width:min(1.2em,70%);height:max(2px,.07em);border-radius:2px;background:currentColor;opacity:.9}
 /* Very long verse: prompter mode, the text slides so that the word being recited stays in view */
 .screen.scroll{align-items:flex-start}
 .screen.scroll .verse{max-height:none}
@@ -290,12 +292,12 @@ function detStep(d,w){
 }
 
 /* Engine state */
-const fresh=()=>({flash:null,state:"idle",det:newDet(),sh:null,locked:null,s:0,a:0,p:0,ign:0,eskip:0,color:"white",status:"waiting",miss:-1,pending:false,part:null,
+const fresh=()=>({flash:null,state:"idle",det:newDet(),sh:null,locked:null,s:0,a:0,p:0,ign:0,eskip:0,color:"white",status:"waiting",miss:-1,pending:false,part:null,rs:0,
   msg:"Micro prêt — en attente du takbīr ou des premiers mots.",msgCls:""});
 
 function lock(S,c,d,jump){
   const pos=cw(c,d.heard.length-1);
-  S.locked=c.id;S.state="active";S.part=null;S.s=c.s;S.color="white";S.status="ok";S.miss=-1;S.pending=false;S.sh=null;S.ign=0;S.eskip=0;
+  S.locked=c.id;S.state="active";S.part=null;S.rs=0;S.s=c.s;S.color="white";S.status="ok";S.miss=-1;S.pending=false;S.sh=null;S.ign=0;S.eskip=0;
   const name=`${surahName(c.s)} (${c.s})`;
   if(pos.a===0){S.a=1;S.p=0;S.msg=`Verrouillé : ${name} · Basmala`;S.msgCls="ok";return;}
   S.a=pos.a;S.p=pos.t+1;
@@ -368,10 +370,10 @@ function inVerse(S,ws){
   return at.some(p=>ws.every((w,i)=>exp[p+i]&&eq(w,exp[p+i])));
 }
 function blockErr(S,w,exp){
-  S.miss=S.p;S.state="error";S.color="red";S.status="error";S.ign=0;S.eskip=0;S.part=null;
-  S.p=eq(w,exp[0])?1:0;   // the word that broke the verse may itself be the start of a new attempt
+  S.miss=S.p;S.state="error";S.color="red";S.status="error";S.eskip=0;S.part=null;
+  S.rs=eq(w,exp[0])?1:0;   // the word that broke the verse may itself be the start of a new attempt
   S.sh=newDet();detStep(S.sh,w);
-  S.msg=`⚠ ERREUR au mot « ${V[S.s][S.a].disp[V[S.s][S.a].td[S.miss]]} » — blocage sur ${S.s}:${S.a}`;S.msgCls="err";
+  S.msg=`⚠ ERREUR au mot « ${V[S.s][S.a].disp[V[S.s][S.a].td[S.miss]]} » — récitez ce mot ou reprenez ${S.s}:${S.a} depuis le début`;S.msgCls="err";
 }
 /* Standard spelling sometimes splits one Uthmani word in two (مالي → ما لي, لوما → لو ما) or joins two (بعد ما → بعدما). */
 const isPrefix=(w,e)=>!!e&&e.length>w.length&&e.startsWith(w);
@@ -393,47 +395,46 @@ function feed(S,tok){
   if(S.state==="active"&&!advance(S)){if(w==="مين")return;S.state="detection";S.det=newDet();return detect(S,w);}
   const exp=V[S.s][S.a].tok;
   if(S.state==="error"){
-    // the shadow detector hears every word, so that it sees the real sequence and not a filtered one
+    // The verse stays red until the faulty word is recited correctly, in one of two ways:
+    // the reciter says the faulty word itself and goes on, or starts the verse again from its first word.
     S.sh=S.sh||newDet();const r=detStep(S.sh,w);
-    const pf=S.part;S.part=null;
-    if(pf&&eq(pf+w,exp[S.p])){S.p++;S.eskip=0;}
-    else if(pf&&eq(pf+w,exp[0])){S.p=1;S.eskip=0;}
-    else if(S.p>0&&eq(w,exp[S.p])){S.p++;S.eskip=0;}
-    else if(S.p>0&&joins(w,exp,S.p)){S.p+=2;S.eskip=0;}
-    else if(eq(w,exp[0])){S.p=1;S.eskip=0;S.msg="Reprise du verset…";S.msgCls="";}
-    else if(joins(w,exp,0)){S.p=2;S.eskip=0;S.msg="Reprise du verset…";S.msgCls="";}
-    else if(!pf&&(isPrefix(w,exp[S.p])||isPrefix(w,exp[0]))){S.part=w;return;}
-    else{
-      // Tolerant profile: one unrecognised word may be ignored, a second one cancels the attempt.
-      // Without this limit, scattered words of another passage could add up to a validation.
-      if(PROFILES[prof].ignore&&S.p>0&&!S.eskip)S.eskip=1;else{S.p=0;S.eskip=0;}
-      // shadow detection: has the reciter moved elsewhere?
-      if(r.r==="lock"&&S.sh.heard.length>=3&&jumpOk(S,r.c,S.sh.heard))return lock(S,r.c,S.sh,true);
-      return;
+    const m=S.miss,pf=S.part;S.part=null;
+    const resume=n=>{S.state="active";S.color="white";S.status="ok";S.miss=-1;S.sh=null;S.eskip=0;S.rs=0;S.p=n;
+      S.msg=`✓ Erreur corrigée — reprise de ${S.s}:${S.a}`;S.msgCls="ok";if(S.p>=exp.length)validate(S,true);};
+    // 1. restart from the start of the verse, already under way
+    if(S.rs>0){
+      if((pf&&eq(pf+w,exp[S.rs]))||eq(w,exp[S.rs])){S.rs++;S.eskip=0;if(S.rs>m)return resume(S.rs);return;}
+      if(joins(w,exp,S.rs)){S.rs+=2;S.eskip=0;if(S.rs>m)return resume(S.rs);return;}
     }
-    if(S.p>=exp.length)validate(S,true);
+    // 2. the faulty word itself
+    if((pf&&eq(pf+w,exp[m]))||eq(w,exp[m]))return resume(m+1);
+    if(joins(w,exp,m))return resume(m+2);
+    // 3. a new start from the first word of the verse
+    if(eq(w,exp[0])){S.rs=1;S.eskip=0;S.msg="Reprise du verset…";S.msgCls="";if(S.rs>m)return resume(1);return;}
+    if(joins(w,exp,0)){S.rs=2;S.eskip=0;S.msg="Reprise du verset…";S.msgCls="";if(S.rs>m)return resume(2);return;}
+    if(!pf&&(isPrefix(w,exp[m])||isPrefix(w,exp[S.rs])||isPrefix(w,exp[0]))){S.part=w;return;}
+    // Tolerant profile: inside a restart, one unrecognised word may be ignored; a second one cancels the restart.
+    if(PROFILES[prof].ignore&&S.rs>0&&!S.eskip)S.eskip=1;else{S.rs=0;S.eskip=0;}
+    // shadow detection: has the reciter moved elsewhere?
+    if(r.r==="lock"&&S.sh.heard.length>=3&&jumpOk(S,r.c,S.sh.heard))return lock(S,r.c,S.sh,true);
     return;
   }
   const pf=S.part;S.part=null;
-  const good=n=>{S.p+=n;S.ign=0;S.color="white";S.status="ok";if(S.p>=exp.length)validate(S,false);};
+  const good=n=>{S.p+=n;S.color="white";S.status="ok";if(S.p>=exp.length)validate(S,false);};
   if(pf&&eq(pf+w,exp[S.p]))return good(1);
-  // strict profile: a held word that does not complete the expected one is an error
-  if(pf&&!PROFILES[prof].ignore){blockErr(S,pf,exp);return feed(S,tok);}
+  if(pf){blockErr(S,pf,exp);return feed(S,tok);}   // a held word that does not complete the expected one is an error
   if(exp[S.p+1]&&w===exp[S.p]+exp[S.p+1])return good(2);
   if(eq(w,exp[S.p]))return good(1);
   if(joins(w,exp,S.p))return good(2);
   if(w==="مين")return;
-  if(exp[S.p+1]&&eq(w,exp[S.p+1])){
-    S.miss=S.p;S.state="error";S.color="red";S.status="error";S.p=0;S.eskip=0;S.sh=null;
-    S.msg=`⚠ OMISSION : « ${V[S.s][S.a].disp[V[S.s][S.a].td[S.miss]]} » manquant — blocage, récitez à nouveau ${S.s}:${S.a}`;S.msgCls="err";return;
-  }
-  if(!pf&&isPrefix(w,exp[S.p])){S.part=w;return;}
+  // the start of a split word (ما | لي for مالي): wait for the next word
+  if(isPrefix(w,exp[S.p])){S.part=w;return;}
   // Tolerant profile: the worshipper may start the verse again from its first word, without an error.
-  if(PROFILES[prof].ignore&&S.p>0&&eq(w,exp[0])){S.p=1;S.ign=0;S.msg="Reprise du verset…";S.msgCls="";return;}
-  // Tolerant profile: up to MAX_IGNORE unrecognised words in a row are ignored (recognition noise); one more is an error.
-  if(PROFILES[prof].ignore&&!exp.some(e=>eq(w,e))&&S.p>0&&S.ign<MAX_IGNORE){S.ign++;S.msg=`Mot non reconnu ignoré (profil tolérant)`;S.msgCls="";
-    S.sh=S.sh||newDet();detStep(S.sh,w);return;}
+  if(PROFILES[prof].ignore&&S.p>0&&eq(w,exp[0])){S.p=1;S.msg="Reprise du verset…";S.msgCls="";return;}
+  // Any other word is an error at once: the expected word turns red with the frame.
+  const omit=!!exp[S.p+1]&&eq(w,exp[S.p+1]);
   blockErr(S,w,exp);
+  if(omit)S.msg=`⚠ OMISSION : « ${V[S.s][S.a].disp[V[S.s][S.a].td[S.miss]]} » manquant — récitez ce mot ou reprenez ${S.s}:${S.a} depuis le début`;
 }
 
 /* Heard text → tokens. Recognises takbīr, istiʿādha, tasmīʿ; keeps raw words for display */
@@ -483,7 +484,10 @@ function verseHTML(fl){
   // word the prompter keeps in view: the faulty word, else the word being recited
   const f=fl||S.status==="validated"?n-1:bad>=0?bad:S.p<v.td.length?v.td[S.p]:n-1;
   let h="";
-  for(let j=0;j<n;j++)h+=`<span${j===bad?' class="miss"':""}${j===f?" data-f":""}>${v.disp[j]}</span> `;
+  // small dash under the word the reciter is on: the faulty word while blocked, else the next word to recite
+  const cur=fl||S.status==="validated"?-1:bad>=0?bad:S.p<v.td.length?v.td[S.p]:-1;
+  for(let j=0;j<n;j++){const c=[j===bad?"miss":"",j===cur?"cur":""].filter(Boolean).join(" ");
+    h+=`<span${c?` class="${c}"`:""}${j===f?" data-f":""}>${v.disp[j]}</span> `;}
   return h;
 }
 function render(){
